@@ -19,11 +19,17 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.jev.probe"
+        // 1.7.0: a fresh application id. WeChat's own screenshot protection is
+        // triggered by Jev being *installed* (see docs/wechat-screenshot-
+        // compatibility.md) and Keycloak-style package lists are matched by id;
+        // the old id has been published next to a description of the WeChat
+        // accessibility trick. Kotlin packages and the namespace stay
+        // com.jev.probe, so no import needs to change.
+        applicationId = "com.jev.assistant"
         minSdk = 30
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 13
+        versionName = "1.7.0"
 
         // ML Kit's bundled Chinese recognizer ships native libs for every ABI.
         // The target phone (and every phone this can run on: minSdk 30) is
@@ -68,6 +74,10 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 dependencies {
@@ -78,4 +88,8 @@ dependencies {
     // On-device OCR. The *bundled* Chinese model (not the play-services variant):
     // it works on phones with no Google Play services and needs no model download.
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    testImplementation("junit:junit:4.13.2")
+    // Android's org.json is a stub in local JVM tests; use its JVM implementation.
+    testImplementation("org.json:json:20240303")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }

@@ -1,14 +1,16 @@
 package com.jev.probe.capture.ocr
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Log
 import android.view.Display
+import com.jev.probe.R
+import com.jev.probe.capture.CaptureTarget
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -21,21 +23,26 @@ import java.util.concurrent.atomic.AtomicBoolean
  * thread, exactly once, with either a software [Result.Ok] bitmap or a
  * [Result.Failed] carrying a sentence the overlay can show as-is.
  *
- * Three things here exist because the platform bites otherwise:
+ * The shipped reader has screenshot capability disabled. Its shared resource
+ * policy rejects calls before hiding the overlay or touching a platform API.
+ * The retained driver remains testable with an explicit injected capability;
+ * a future enabled host would still require a verified non-WeChat window.
+ *
+ * Resource ownership:
  * - The result arrives as a [android.hardware.HardwareBuffer]. It must be copied
  *   into an ARGB_8888 bitmap and closed immediately; leaking buffers starves the
  *   system compositor after a handful of shots.
- * - The system throttles screenshots (errorCode 3). We throttle ourselves first
- *   (>= 1s between attempts) and back off 1s -> 2s -> 4s ... 30s while failing,
- *   so a chat app whose tree reads empty on every content-changed event can
- *   never turn into a screenshot machine gun.
+ * - Only one request per instance can run; cancellation removes scheduled work,
+ *   restores the overlay and makes late callbacks release their buffers.
+ * - Manual taps are throttled (>= 1s, increasing after failures).
  * - Our own floating overlay is part of the display and would be baked into the
  *   picture, so the caller hands us hide/restore callbacks.
  */
-class ScreenCapture(
+class ScreenCapture internal constructor(
     private val service: AccessibilityService,
     private val hideOverlay: () -> Unit = {},
-    private val restoreOverlay: () -> Unit = {}
+    private val restoreOverlay: () -> Unit = {},
+    private val captureEnabled: Boolean = isEnabled(service)
 ) {
 
     sealed class Result {
@@ -61,9 +68,22 @@ class ScreenCapture(
     }
 
     private val main = Handler(Looper.getMainLooper())
+    private var pending: Request? = null
 
     /** Take one screenshot. [onResult] runs on the main thread, exactly once. */
-    fun capture(onResult: (Result) -> Unit) {
+    internal fun capture(target: CaptureTarget, isCurrent: () -> Boolean, onResult: (Result) -> Unit) {
+        if (!captureEnabled) {
+            onResult(Result.Failed(CODE_SCREENSHOT_DISABLED, TEXT_ONLY_MESSAGE)); return
+        }
+        if (!isPackageAllowed(target.packageName)) {
+            onResult(Result.Failed(CODE_WECHAT_DISABLED, WECHAT_PROTECTION_MESSAGE)); return
+        }
+        if (target.packageName.isBlank() || target.windowId < 0) {
+            onResult(Result.Failed(5, humanMessage(5))); return
+        }
+        if (pending != null) {
+            onResult(Result.Failed(CODE_BUSY, "正在处理上一次截屏，请稍候")); return
+        }
         val now = SystemClock.elapsedRealtime()
         val need = requiredInterval()
         if (now - lastAttemptAt < need) {
@@ -71,73 +91,81 @@ class ScreenCapture(
             return
         }
         lastAttemptAt = now
-
-        val done = AtomicBoolean(false)
-        val finish: (Result) -> Unit = { r ->
-            if (done.compareAndSet(false, true)) {
-                restoreOverlay()
-                if (r is Result.Ok) failStreak = 0
-                else failStreak = (failStreak + 1).coerceAtMost(MAX_STREAK)
-                onResult(r)
-            }
-        }
-
-        // Hide the bubble, give the compositor a frame to drop it, then shoot.
+        val request = Request(target, isCurrent, onResult)
+        pending = request
         runCatching { hideOverlay() }
-        main.postDelayed({ shoot(finish, done) }, HIDE_SETTLE_MS)
+        main.postDelayed(request.start, HIDE_SETTLE_MS)
     }
 
-    private fun shoot(finish: (Result) -> Unit, done: AtomicBoolean) {
-        val exec = service.mainExecutor
-        // Which area the picture will cover. Set just before the window shot is
-        // issued and read inside the callback, so the mapping always matches the
-        // call that actually produced the bitmap.
-        var windowBounds: Rect? = null
-        // The system can simply never call back (seen when a shot lands on a
-        // protected window during a transition). Without this the overlay stays
-        // INVISIBLE and the caller's busy flag is stuck until the service dies.
+    /** Called when the assistant is hidden, disabled or its service is destroyed. */
+    fun cancel() { pending?.finish(Result.Failed(CODE_TARGET_CHANGED, "本次截屏已取消")) }
+
+    private inner class Request(
+        val target: CaptureTarget,
+        val isCurrent: () -> Boolean,
+        val onResult: (Result) -> Unit
+    ) {
+        val done = AtomicBoolean(false)
         val timeout = Runnable { finish(Result.Failed(CODE_TIMEOUT, humanMessage(CODE_TIMEOUT))) }
-        val cb = object : AccessibilityService.TakeScreenshotCallback {
-            override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
-                main.removeCallbacks(timeout)
-                // Already timed out: this result is void. Drop the buffer (never
-                // leak it) and do not touch the caller a second time.
-                if (done.get()) { runCatching { result.hardwareBuffer.close() }; return }
-                finish(toBitmap(result, windowBounds))
-            }
-            override fun onFailure(errorCode: Int) {
-                main.removeCallbacks(timeout)
-                finish(Result.Failed(errorCode, humanMessage(errorCode)))
+        val start = Runnable {
+            if (!done.get()) {
+                if (runCatching { isCurrent() }.getOrDefault(false)) shoot(this)
+                else finish(Result.Failed(CODE_TARGET_CHANGED, "界面已变化，请回到要识别的聊天后重试"))
             }
         }
 
-        // API 34+: shooting just the active window is cheaper and is allowed on
-        // some OEM builds that refuse a whole-display capture. Fall back to the
-        // display shot when the window id is unknown or the call is unavailable.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val node = runCatching { service.rootInActiveWindow }.getOrNull()
-            val windowId = node?.windowId
-            if (windowId != null && windowId != -1) {
-                windowBounds = runCatching {
-                    val r = Rect()
-                    node.window?.getBoundsInScreen(r)
-                    r
-                }.getOrNull()?.takeIf { it.width() > 0 && it.height() > 0 }
-                try {
-                    service.takeScreenshotOfWindow(windowId, exec, cb)
-                    main.postDelayed(timeout, TIMEOUT_MS)
-                    return
-                } catch (e: Throwable) {
-                    windowBounds = null
-                    Log.w(TAG, "takeScreenshotOfWindow unavailable: ${e.javaClass.simpleName}")
+        fun finish(r: Result) {
+            if (done.compareAndSet(false, true)) {
+                main.removeCallbacks(start)
+                main.removeCallbacks(timeout)
+                pending = null
+                runCatching { restoreOverlay() }
+                if (r is Result.Ok) failStreak = 0
+                else if (r is Result.Failed && r.code != CODE_TARGET_CHANGED) {
+                    failStreak = (failStreak + 1).coerceAtMost(MAX_STREAK)
                 }
+                onResult(r)
+            } else if (r is Result.Ok) {
+                r.bitmap.recycle()
             }
         }
+    }
+
+    private fun shoot(request: Request) {
+        val exec = service.mainExecutor
+        val windowBounds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            runCatching {
+                service.windows.firstOrNull { it.id == request.target.windowId }?.let { window ->
+                    Rect().also { window.getBoundsInScreen(it) }
+                }
+            }.getOrNull()?.takeIf { it.width() > 0 && it.height() > 0 }
+        } else null
+        val cb = object : AccessibilityService.TakeScreenshotCallback {
+            override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                if (request.done.get()) { runCatching { result.hardwareBuffer.close() }; return }
+                if (!runCatching { request.isCurrent() }.getOrDefault(false)) {
+                    runCatching { result.hardwareBuffer.close() }
+                    request.finish(Result.Failed(CODE_TARGET_CHANGED, "界面已变化，本次截屏已丢弃"))
+                    return
+                }
+                request.finish(toBitmap(result, windowBounds))
+            }
+            override fun onFailure(errorCode: Int) {
+                request.finish(Result.Failed(errorCode, humanMessage(errorCode)))
+            }
+        }
+        // Register first: synchronous failures must also remove the watchdog.
+        main.postDelayed(request.timeout, TIMEOUT_MS)
         try {
-            service.takeScreenshot(Display.DEFAULT_DISPLAY, exec, cb)
-            main.postDelayed(timeout, TIMEOUT_MS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                // Use the verified target, never the newly active assistant window.
+                service.takeScreenshotOfWindow(request.target.windowId, exec, cb)
+            } else {
+                service.takeScreenshot(Display.DEFAULT_DISPLAY, exec, cb)
+            }
         } catch (e: Throwable) {
-            finish(Result.Failed(CODE_INTERNAL, "截屏失败：${e.javaClass.simpleName}"))
+            // A refusal must not trigger a second whole-display request.
+            request.finish(Result.Failed(CODE_INTERNAL, "截屏失败，已停止：${e.javaClass.simpleName}"))
         }
     }
 
@@ -149,10 +177,10 @@ class ScreenCapture(
      */
     private fun toBitmap(result: AccessibilityService.ScreenshotResult, window: Rect?): Result {
         val buffer = result.hardwareBuffer
+        var hw: Bitmap? = null
         return try {
-            val hw = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+            hw = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
             val bmp = hw?.copy(Bitmap.Config.ARGB_8888, false)
-            runCatching { hw?.recycle() }
             if (bmp == null) {
                 Result.Failed(CODE_INTERNAL, "截屏失败：拿到的画面读不出来")
             } else {
@@ -166,18 +194,30 @@ class ScreenCapture(
         } catch (e: Throwable) {
             Result.Failed(CODE_INTERNAL, "截屏失败：${e.javaClass.simpleName}")
         } finally {
+            runCatching { hw?.recycle() }
             runCatching { buffer.close() }
         }
     }
 
     companion object {
-        private const val TAG = "JEVASSIST"
-
         /** Our own throttle, not a platform code. */
         const val CODE_THROTTLED = -1
         /** Our own watchdog: the platform callback never arrived. */
         const val CODE_TIMEOUT = -2
+        private const val CODE_TARGET_CHANGED = -3
+        const val CODE_WECHAT_DISABLED = -4
+        const val CODE_BUSY = -5
+        const val CODE_SCREENSHOT_DISABLED = -6
         private const val CODE_INTERNAL = 1
+
+        const val WECHAT_PROTECTION_MESSAGE = "为减少对微信系统截屏的影响，Jev 已停用微信内的截屏识别。请复制消息后使用“收集会话”或“翻译工具”。可读取的聊天文字仍可正常分析。"
+
+        const val TEXT_ONLY_MESSAGE = "Jev 已停用截屏识别，保留无障碍文字读取与填入。读不到正文时，请复制原文使用“收集会话”或“翻译工具”，无障碍可保持开启。"
+
+        fun isEnabled(context: Context): Boolean =
+            context.resources.getBoolean(R.bool.accessibility_screenshot_enabled)
+
+        fun isPackageAllowed(packageName: String): Boolean = packageName != "com.tencent.mm"
 
         private const val MIN_INTERVAL_MS = 1000L
         private const val MAX_BACKOFF_MS = 30_000L
@@ -189,7 +229,7 @@ class ScreenCapture(
 
         // Global across instances on purpose: the system limit is per service,
         // and the service may build a new ScreenCapture per call site.
-        @Volatile private var lastAttemptAt = 0L
+        @Volatile private var lastAttemptAt = -MIN_INTERVAL_MS
         @Volatile private var failStreak = 0
 
         /** 1s normally; 1s, 2s, 4s ... capped at 30s while failures repeat. */
@@ -202,12 +242,13 @@ class ScreenCapture(
         /** Platform error codes, in words a user can act on. */
         fun humanMessage(code: Int): String = when (code) {
             CODE_THROTTLED -> "截屏太频繁"
-            CODE_TIMEOUT -> "截屏超时"
+            CODE_TIMEOUT -> "截屏超时，已停止；可复制原文使用翻译或收集会话"
             1 -> "截屏失败：内部错误（系统拒绝，可能是该无障碍服务不被允许截屏）"
-            2 -> "截屏失败：无障碍服务未声明截屏能力（去设置里把无障碍关掉再开启）"
+            2 -> "截屏访问被系统拒绝，已停止；请复制原文使用翻译或收集会话"
             3 -> "截屏失败：间隔太短，等一秒再试"
             4 -> "截屏失败：没有有效的显示"
-            6 -> "截屏失败：窗口不可见或受保护（FLAG_SECURE），这类界面拿不到画面"
+            5 -> "截屏失败：当前窗口已失效，请回到目标会话后再操作"
+            6 -> "当前窗口禁止截屏，已停止；请复制原文使用翻译或收集会话"
             else -> "截屏失败（码 ${code}）"
         }
     }

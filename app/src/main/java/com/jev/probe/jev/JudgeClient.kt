@@ -6,6 +6,7 @@ import com.jev.probe.core.ChatSnapshot
 import com.jev.probe.core.Choice
 import com.jev.probe.core.Prefs
 import com.jev.probe.core.RankedReply
+import com.jev.probe.core.ReplyCandidate
 import com.jev.probe.core.Score
 import com.jev.probe.core.kb.ChatContext
 import org.json.JSONObject
@@ -52,11 +53,11 @@ class JudgeClient(private val prefs: Prefs) {
     fun rank(
         snapshot: ChatSnapshot,
         relationship: String,
-        candidates: List<String>,
+        candidates: List<ReplyCandidate>,
         ctx: ChatContext? = null
     ): List<RankedReply> {
         val questions = JSONObject().put("best_reply",
-            JevQuestions.rankQuestion(candidates).getJSONObject("best_reply"))
+            JevQuestions.rankQuestion(candidates.map { it.text }).getJSONObject("best_reply"))
         val answers = postDecisions(snapshot, relationship, ctx, questions)
         return parseRanked(answers.optJSONObject("best_reply"), candidates)
     }
@@ -115,14 +116,18 @@ class JudgeClient(private val prefs: Prefs) {
         return Score(o.optDouble("score", 0.0), o.optDouble("confidence", 0.0), maxLevel)
     }
 
-    private fun parseRanked(o: JSONObject?, candidates: List<String>): List<RankedReply> {
-        val keys = listOf("reply_a", "reply_b", "reply_c")
-        val probs = o?.optJSONObject("probabilities")
-        val list = candidates.mapIndexed { i, text ->
-            RankedReply(text, probs?.optDouble(keys.getOrElse(i) { "" }, 0.0) ?: 0.0)
-        }
-        return list.sortedByDescending { it.prob }
-    }
+    companion object {
+        private const val TAG = "JEVASSIST"
 
-    companion object { private const val TAG = "JEVASSIST" }
+        /** Rank whole pairs by their original index, even when two texts are identical. */
+        internal fun parseRanked(o: JSONObject?, candidates: List<ReplyCandidate>): List<RankedReply> {
+            val keys = listOf("reply_a", "reply_b", "reply_c")
+            val probs = o?.optJSONObject("probabilities")
+            val list = candidates.mapIndexed { i, candidate ->
+                RankedReply(candidate.text, probs?.optDouble(keys.getOrElse(i) { "" }, 0.0) ?: 0.0,
+                    candidate.chineseTranslation)
+            }
+            return list.sortedByDescending { it.prob }
+        }
+    }
 }

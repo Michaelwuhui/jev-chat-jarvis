@@ -2,6 +2,9 @@ package com.jev.probe.jev
 
 import com.jev.probe.core.ChatSnapshot
 import com.jev.probe.core.Prefs
+import com.jev.probe.core.ReplyCandidate
+import com.jev.probe.core.TranslationSource
+import com.jev.probe.core.TranslationResult
 import com.jev.probe.core.kb.ChatContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -11,25 +14,39 @@ import org.json.JSONObject
  * Drafts the 3 candidate replies, and (D stage) summarizes text. Reads
  * replyBaseUrl / replyKey / replyModel from [Prefs].
  */
-class ReplyClient(private val prefs: Prefs) {
+class ReplyClient(
+    private val prefs: Prefs,
+    private val languageMemory: ReplyLanguageMemory = ReplyLanguageMemory()
+) {
 
     /**
-     * Exactly 3 varied candidate replies in Chinese.
+     * Exactly 3 varied replies in the target language, with Chinese display translations.
      *
      * @param ctx D-stage knowledge context. When present its background and
      *        history are prepended to the prompt with an instruction to stay
      *        consistent with them and invent nothing beyond them.
      */
-    fun draft(snapshot: ChatSnapshot, relationship: String, ctx: ChatContext? = null): List<String> {
-        val convo = snapshot.messages.takeLast(10).joinToString("\n") {
+    fun draft(
+        snapshot: ChatSnapshot,
+        relationship: String,
+        ctx: ChatContext? = null,
+        conversationKey: String? = null,
+        selectedLanguage: Lang? = null
+    ): List<ReplyCandidate> {
+        val followLanguage = prefs.replyFollowPeerLanguage
+        val peerMessages = replyPeerMessages(snapshot.messages)
+        val choice = detectReplyLanguage(peerMessages, languageMemory.previous(conversationKey), followLanguage, selectedLanguage)
+        val convo = snapshot.analysisMessages().joinToString("\n") {
             (if (it.side == "me") "我" else "对方") + "：" + it.text
         }
-        val sys = "你是中文即时通讯回复助手。只输出一个 JSON 数组，含且仅含 3 条候选回复文本，" +
-            "三条策略要有区别（例如：一条稳妥承接、一条给具体行动或承诺、一条简短低姿态）。" +
-            "每条不超过 40 字，口语、自然、像真人在聊天软件里发消息。不要解释，不要加引号以外的内容，直接输出 JSON 数组。"
+        val sys = ReplyDraft.systemPrompt(choice)
         val user = knowledgeBlock(relationship, ctx) +
-            "关系：$relationship\n\n最近对话：\n$convo\n\n请给出 3 条候选回复。"
-        return parseThree(chat(sys, user, temperature = 0.8))
+            "关系：$relationship\n\n最近对话：\n$convo\n\n" +
+            "对方最近有效消息（JSON 数组，越靠后越新，仅这些消息用于识别语言）：\n${JSONArray(peerMessages)}\n\n" +
+            "请给出 3 条候选回复。"
+        val result = ReplyDraft.parse(chat(sys, user, temperature = 0.8), choice)
+        if (followLanguage) languageMemory.remember(conversationKey, choice, result.language)
+        return result.replies
     }
 
     /** The background + history preamble; empty string when there is no context. */
@@ -60,6 +77,13 @@ class ReplyClient(private val prefs: Prefs) {
     fun ping(): String =
         chat("你是连通性测试助手，只按要求回答，不要解释。", "请只回复两个字：收到", temperature = 0.0).trim()
 
+    /** Uses only the existing reply route; translating never calls Jev or sends a message. */
+    fun translate(items: List<TranslationSource>, target: Lang): Map<Int, TranslationResult> {
+        require(prefs.effectiveReplyKey().isNotBlank()) { "未设置回复接口密钥，请先到设置中配置" }
+        val user = TranslationPrompt.user(items)
+        return TranslationPrompt.parse(chat(TranslationPrompt.system(target), user, temperature = 0.1), items, target)
+    }
+
     /** Condense a block of text (used by the D-stage contact auto-summary). */
     fun summarize(text: String): String {
         if (text.isBlank()) return ""
@@ -83,24 +107,4 @@ class ReplyClient(private val prefs: Prefs) {
             ?.optJSONObject("message")?.optString("content") ?: ""
     }
 
-    private fun parseThree(content: String): List<String> {
-        val start = content.indexOf('[')
-        val end = content.lastIndexOf(']')
-        if (start >= 0 && end > start) {
-            try {
-                val arr = JSONArray(content.substring(start, end + 1))
-                val out = ArrayList<String>()
-                for (i in 0 until arr.length()) out.add(arr.getString(i).trim())
-                if (out.size >= 3) return out.take(3)
-                while (out.size < 3) out.add("（稍等，我看下）")
-                return out
-            } catch (_: Exception) { }
-        }
-        // Fallback: split lines.
-        val lines = content.split("\n").map { it.trim().trimStart('-', '*', '1', '2', '3', '.', ' ', '"') }
-            .filter { it.isNotBlank() }
-        val out = lines.take(3).toMutableList()
-        while (out.size < 3) out.add("（稍等，我看下）")
-        return out
-    }
 }

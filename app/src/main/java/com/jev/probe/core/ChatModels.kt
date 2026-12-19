@@ -28,9 +28,15 @@ data class ChatSnapshot(
     val title: String?,
     val messages: List<Msg>,
     val bubbleRects: List<BubbleRect> = emptyList(),
-    val note: String? = null
+    val note: String? = null,
+    /** Flat-screen OCR cannot identify speakers; never silently label it customer mail. */
+    val speakersKnown: Boolean = true,
+    /** Explicitly collected text is bounded by the collector and is analyzed in full, without disk history. */
+    val manuallyCollected: Boolean = false
 ) {
     val latestFrom: String? get() = messages.lastOrNull()?.side
+
+    fun analysisMessages(limit: Int = 10): List<Msg> = if (manuallyCollected) messages else messages.takeLast(limit)
 
     /** A stable signature of the last few messages, to detect real changes. */
     fun signature(): String =
@@ -53,4 +59,7 @@ data class Analysis(
 
 data class Choice(val choice: String, val confidence: Double, val probabilities: Map<String, Double>)
 data class Score(val score: Double, val confidence: Double, val maxLevel: Int)
-data class RankedReply(val text: String, val prob: Double)
+/** Only [text] may be copied/filled. The translation is display-only context. */
+data class ReplyCandidate(val text: String, val chineseTranslation: String? = null)
+
+data class RankedReply(val text: String, val prob: Double, val chineseTranslation: String? = null)

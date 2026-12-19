@@ -1,0 +1,5 @@
+<resources>
+    <!-- Shared by the service metadata, UI and capture entry point. Keeping
+         the reader enabled must not advertise accessibility screenshot access. -->
+    <bool name="accessibility_screenshot_enabled">false</bool>
+</resources>

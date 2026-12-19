@@ -1,9 +1,13 @@
 package com.jev.probe
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -20,8 +24,11 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.jev.probe.core.ChatSnapshot
+import com.jev.probe.core.ConfigBackup
 import com.jev.probe.core.Msg
 import com.jev.probe.core.Prefs
 import com.jev.probe.core.kb.KbSelfCheck
@@ -45,6 +52,24 @@ class SettingsActivity : AppCompatActivity() {
 
     /** Selected provider index per card, held so Save can read it back. */
     private var judgeProviderIdx = 0
+
+    /** Whether the last export asked for keys to be included. */
+    private var exportIncludeKeys = true
+
+    /** Result line of the backup card; set before the screen is rebuilt after an import. */
+    private var backupResult: TextView? = null
+
+    private val exportLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+            if (uri == null) { backupResult?.text = "已取消导出"; return@registerForActivityResult }
+            exportTo(uri)
+        }
+
+    private val importLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) { backupResult?.text = "已取消导入"; return@registerForActivityResult }
+            importFrom(uri)
+        }
 
     private fun dp(v: Int) = TypedValue.applyDimension(
         TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).roundToInt()
@@ -273,14 +298,14 @@ class SettingsActivity : AppCompatActivity() {
         card2.addView(wlEdit)
         val autoRow = toggleRow("对方发消息时自动分析", prefs.autoAnalyze)
         card2.addView(autoRow)
+        val replyLanguageRow = toggleRow("回复跟随对方语言", prefs.replyFollowPeerLanguage)
+        card2.addView(replyLanguageRow)
+        card2.addView(text("默认开启，只改变候选回复语言；关闭后始终用中文回复。", 11f, sub))
 
-        // --- OCR 兜底（B 阶段）---
-        val ocrFallbackRow = toggleRow("树读不到正文时用 OCR 兜底", prefs.ocrFallback)
-        card2.addView(ocrFallbackRow)
-        card2.addView(text("飞书正文是画上去的、微信伪装失效时也读不到，这时截一次屏本地识别（不上传）。", 11f, sub))
-        val ocrAutoRow = toggleRow("OCR 模式自动分析", prefs.ocrAutoAnalyze)
-        card2.addView(ocrAutoRow)
-        card2.addView(text("关闭时 OCR 认完只亮悬浮球，点一下再分析。", 11f, sub))
+        // Keep stored OCR preferences for upgrades; this build requests no screenshot capability.
+        card2.addView(label("无障碍文字模式"))
+        card2.addView(text("可保持 Jev 无障碍开启。本版保留文字读取与填入，不再申请截屏权限，也不提供截屏 OCR。", 11f, sub))
+        card2.addView(text("能读到正文时，会话助手照常分析；读不到时，请复制原文使用“收集会话”或“翻译工具”。", 11f, sub))
 
         // --- 知识库 / 关联上下文（D 阶段） ---
         val ctxRow = toggleRow("记录聊天历史（只存本机，用于关联上下文）", prefs.contextEnabled)
@@ -377,14 +402,55 @@ class SettingsActivity : AppCompatActivity() {
             prefs.whitelist = wlEdit.text.toString().split("\n")
                 .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             prefs.autoAnalyze = (autoRow.tag as? Boolean) ?: true
-            prefs.ocrFallback = (ocrFallbackRow.tag as? Boolean) ?: true
-            prefs.ocrAutoAnalyze = (ocrAutoRow.tag as? Boolean) ?: false
+            prefs.replyFollowPeerLanguage = (replyLanguageRow.tag as? Boolean) ?: true
             prefs.contextEnabled = (ctxRow.tag as? Boolean) ?: false
             prefs.contextHistoryCount =
                 ctxCountEdit.text.toString().trim().toIntOrNull()?.coerceIn(0, 100) ?: 30
             prefs.overlayOpacity = seek.progress + 60
             Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show()
         })
+
+        // =================== 备份 ===================
+        // Uninstalling wipes app-private storage; the screenshot bisect needs
+        // repeated reinstalls, so the keys must be portable.
+        root.addView(section("备份"))
+        val backupCard = card()
+        backupCard.addView(cardTitle("导出 / 导入 API 配置"))
+        backupCard.addView(text("卸载重装会清空设置。这里导出判断 / 回复 / 视觉三路接口和关系、白名单等分析设置，装回来点「从文件导入」就能恢复；不含知识库笔记与联系人。导出的是已保存的配置，刚改过设置请先点上面的「保存全部设置」。",
+            11f, sub))
+        val includeKeysRow = toggleRow("导出内容包含 API 密钥", true)
+        backupCard.addView(includeKeysRow)
+        backupCard.addView(text("含密钥的文件请自己保管：Jev 不会上传它，也不会写进日志。不含密钥的文件只有地址、模型和设置，导入时不会覆盖手机上已有的密钥。",
+            11f, sub))
+        val result = resultText()
+        backupResult = result
+        backupCard.addView(cardBtn("导出到文件") {
+            exportIncludeKeys = (includeKeysRow.tag as? Boolean) ?: true
+            runCatching { exportLauncher.launch(ConfigBackup.fileName()) }
+                .onFailure {
+                    result.text = "打不开系统保存对话框，可改用「复制配置到剪贴板」"
+                    Log.w(TAG, "config export launch failed: ${it.javaClass.simpleName}")
+                }
+        })
+        backupCard.addView(cardBtn("复制配置到剪贴板") {
+            copyConfig((includeKeysRow.tag as? Boolean) ?: true)
+        })
+        backupCard.addView(cardBtn("从文件导入") {
+            runCatching { importLauncher.launch(arrayOf("*/*")) }
+                .onFailure {
+                    result.text = "打不开系统文件选择器，可改用「粘贴配置文本导入」"
+                    Log.w(TAG, "config import launch failed: ${it.javaClass.simpleName}")
+                }
+        })
+        backupCard.addView(cardBtn("粘贴配置文本导入") { showPasteDialog() })
+        backupCard.addView(result)
+        root.addView(backupCard)
+
+        // A rebuild after a successful import carries the result over.
+        intent.getStringExtra(EXTRA_BACKUP_RESULT)?.let {
+            result.text = it
+            intent.removeExtra(EXTRA_BACKUP_RESULT)
+        }
 
         setContentView(scroll)
     }
@@ -567,10 +633,107 @@ class SettingsActivity : AppCompatActivity() {
         cornerRadius = radius.toFloat(); setColor(color); if (stroke) setStroke(dp(1), accent)
     }
 
+    // ------------------------------------------------------------- backup glue
+
+    /** The export payload. Only ever built on an explicit user action. */
+    private fun configText(includeKeys: Boolean): String =
+        ConfigBackup.encode(ConfigBackup.capture(prefs, includeKeys))
+
+    private fun exportTo(uri: Uri) {
+        val includeKeys = exportIncludeKeys
+        val text = configText(includeKeys)
+        val written = runCatching {
+            contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                ?: error("no output stream")
+        }.isSuccess
+        // Counts only: the payload itself never goes to logcat.
+        Log.i(TAG, "config export ok=$written keys=$includeKeys bytes=${text.length}")
+        backupResult?.text = if (written) {
+            "已导出（${if (includeKeys) "含密钥" else "不含密钥"}）。重装 Jev 后点「从文件导入」选这个文件。"
+        } else {
+            "导出失败：这个位置写不进去，换一个目录（例如「下载」）再试。"
+        }
+        Toast.makeText(this, if (written) "已导出配置" else "导出失败", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun importFrom(uri: Uri) {
+        val text = runCatching {
+            contentResolver.openInputStream(uri)?.use { it.bufferedReader(Charsets.UTF_8).readText() }
+        }.getOrNull()
+        applyImported(text, "文件")
+    }
+
+    private fun applyImported(text: String?, source: String) {
+        if (text.isNullOrBlank()) {
+            backupResult?.text = "读取失败：$source 为空或打不开"
+            return
+        }
+        ConfigBackup.decode(text).fold(
+            onSuccess = { snapshot ->
+                val n = ConfigBackup.apply(snapshot, prefs)
+                Log.i(TAG, "config import ok fields=$n keys=${snapshot.containsKeys}")
+                val msg = "已从$source 导入 $n 项" +
+                    if (snapshot.containsKeys) "（含密钥）" else "（不含密钥，手机上原有的密钥保留）"
+                Toast.makeText(this, "已导入 $n 项配置", Toast.LENGTH_SHORT).show()
+                // The form fields still hold the old values; rebuild so a later
+                // 「保存全部设置」 cannot write them back over the import.
+                intent.putExtra(EXTRA_BACKUP_RESULT, msg)
+                recreate()
+            },
+            onFailure = { e ->
+                backupResult?.text = "导入失败：${e.message ?: "格式不对"}"
+                Log.w(TAG, "config import failed: ${e.javaClass.simpleName}")
+            }
+        )
+    }
+
+    private fun copyConfig(includeKeys: Boolean) {
+        val text = configText(includeKeys)
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("jev-config", text))
+        Log.i(TAG, "config copy keys=$includeKeys bytes=${text.length}")
+        backupResult?.text = "已复制（${if (includeKeys) "含密钥" else "不含密钥"}）。换台手机打开 Jev → 设置 → 备份 →「粘贴配置文本导入」。"
+        Toast.makeText(this, "已复制配置", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showPasteDialog() {
+        val box = EditText(this).apply {
+            hint = "把导出的 JSON 完整粘到这里"
+            textSize = 12f
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 6
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("粘贴配置文本")
+            .setView(box)
+            .setPositiveButton("导入", null)
+            .setNeutralButton("贴入剪贴板", null)
+            .setNegativeButton("取消", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                val clip = (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
+                    .primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+                if (clip.isNullOrBlank()) Toast.makeText(this, "剪贴板里没有文字", Toast.LENGTH_SHORT).show()
+                else box.setText(clip)
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val text = box.text.toString()
+                dialog.dismiss()
+                applyImported(text, "粘贴的内容")
+            }
+        }
+        dialog.show()
+    }
+
     override fun onDestroy() { super.onDestroy(); worker.shutdownNow() }
 
     companion object {
         private const val TAG = "JEVASSIST"
+
+        /** Carries the import result across the [recreate] that refreshes the form. */
+        private const val EXTRA_BACKUP_RESULT = "com.jev.probe.extra.BACKUP_RESULT"
 
         /** DeepSeek's official API has no vision model; say so instead of a 400. */
         private const val GUARD_NO_VISION =

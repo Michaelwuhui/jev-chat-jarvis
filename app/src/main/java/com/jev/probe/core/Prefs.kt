@@ -82,6 +82,11 @@ class Prefs(context: Context, prefsName: String = PREFS_MAIN) {
         get() = sp.getString(K_REPLY_MODEL, DEFAULT_REPLY_MODEL) ?: DEFAULT_REPLY_MODEL
         set(v) = sp.edit().putString(K_REPLY_MODEL, v.trim()).apply()
 
+    /** Candidate language only; every app/overlay explanation remains Chinese. */
+    var replyFollowPeerLanguage: Boolean
+        get() = sp.getBoolean(K_REPLY_FOLLOW_LANGUAGE, true)
+        set(v) = sp.edit().putBoolean(K_REPLY_FOLLOW_LANGUAGE, v).apply()
+
     // --------------------------------------------------------------- vision
 
     /**
@@ -135,12 +140,12 @@ class Prefs(context: Context, prefsName: String = PREFS_MAIN) {
         get() = sp.getBoolean(K_OCR_UNKNOWN, true)
         set(v) = sp.edit().putBoolean(K_OCR_UNKNOWN, v).apply()
 
-    /** Fall back to OCR when an adapted app's node tree comes back empty. */
+    /** Legacy preference retained on upgrade; the reader's screenshot capability is disabled. */
     var ocrFallback: Boolean
         get() = sp.getBoolean(K_OCR_FALLBACK, true)
         set(v) = sp.edit().putBoolean(K_OCR_FALLBACK, v).apply()
 
-    /** Auto-analyze in OCR mode (default off: OCR costs a screenshot each time). */
+    /** Legacy preference retained for existing installs; it cannot authorize screenshots. */
     var ocrAutoAnalyze: Boolean
         get() = sp.getBoolean(K_OCR_AUTO, false)
         set(v) = sp.edit().putBoolean(K_OCR_AUTO, v).apply()
@@ -237,6 +242,7 @@ class Prefs(context: Context, prefsName: String = PREFS_MAIN) {
         private const val K_REPLY_BASE = "reply_base_url"
         private const val K_REPLY_KEY = "reply_key"
         private const val K_REPLY_MODEL = "reply_model"
+        private const val K_REPLY_FOLLOW_LANGUAGE = "reply_follow_peer_language"
         private const val K_VISION_BASE = "vision_base_url"
         private const val K_VISION_KEY = "vision_key"
         private const val K_VISION_MODEL = "vision_model"

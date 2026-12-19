@@ -1,4 +1,6 @@
 <resources>
     <string name="app_name">Jev助手</string>
-    <string name="a11y_desc_disguised">读取当前聊天窗口文字，用于生成回复建议。不会自动发送消息。</string>
+    <string name="assistant_tile_label">Jev 助手</string>
+    <string name="a11y_label_standard">Jev助手</string>
+    <string name="a11y_desc_standard">读取当前聊天窗口文字，用于生成回复建议。不会自动发送消息，也不截屏。</string>
 </resources>

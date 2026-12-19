@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The honest service: same capabilities as config_disguised.xml, but registered
+     under Jev's own class name instead of a system component name. Capabilities
+     are deliberately identical so that enabling either service is the only
+     variable when comparing WeChat's system-screenshot behaviour. See
+     docs/wechat-screenshot-compatibility.md. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeAllMask"
+    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
+    android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="@bool/accessibility_screenshot_enabled"
+    android:notificationTimeout="100"
+    android:isAccessibilityTool="true"
+    android:description="@string/a11y_desc_standard" />

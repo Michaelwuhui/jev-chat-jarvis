@@ -8,7 +8,7 @@ import org.json.JSONObject
 /**
  * Fixed Jev question set, ported verbatim from tools/jev/questions.py (the
  * wording that passed calibration). Instructions/criteria in English; chat text
- * stays Chinese. The state `from` field uses "me"/"other" (the instructions
+ * stays in its original language. The state `from` field uses "me"/"other" (the instructions
  * already refer to "the other person" throughout).
  */
 object JevQuestions {
@@ -184,14 +184,14 @@ object JevQuestions {
         history: List<LogEntry> = emptyList()
     ): JSONObject {
         val msgs = JSONArray()
-        val last10 = snapshot.messages.takeLast(10)
-        for (m in last10) {
+        val analysisMessages = snapshot.analysisMessages()
+        for (m in analysisMessages) {
             msgs.put(JSONObject().put("from", m.side).put("text", m.text))
         }
         val chat = JSONObject()
             .put("relationship", relationship)
             .put("messages", msgs)
-            .put("latest_from", last10.lastOrNull()?.side ?: "other")
+            .put("latest_from", analysisMessages.lastOrNull()?.side ?: "other")
         val state = JSONObject().put("chat", chat)
         if (background.isNotBlank()) state.put("background", background)
         if (history.isNotEmpty()) {
@@ -202,7 +202,7 @@ object JevQuestions {
         return state
     }
 
-    /** The best_reply ranking question over exactly 3 candidates (Chinese text kept). */
+    /** The best_reply ranking question over exactly 3 candidates (original text kept). */
     fun rankQuestion(candidates: List<String>): JSONObject {
         require(candidates.size == 3) { "rankQuestion expects exactly 3 candidates" }
         val keys = listOf("reply_a", "reply_b", "reply_c")

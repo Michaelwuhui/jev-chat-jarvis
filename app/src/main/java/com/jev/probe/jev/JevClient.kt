@@ -11,10 +11,10 @@ import com.jev.probe.core.kb.ChatContext
  * Construct with [Prefs] — every route reads its own address / key / model from
  * there, so switching providers in settings takes effect on the next call.
  */
-class JevClient(prefs: Prefs) {
+class JevClient(prefs: Prefs, languageMemory: ReplyLanguageMemory = ReplyLanguageMemory()) {
 
     private val judgeClient = JudgeClient(prefs)
-    private val replyClient = ReplyClient(prefs)
+    private val replyClient = ReplyClient(prefs, languageMemory)
 
     /** The 7 judgment questions. Errors come back inside [Analysis.error]. */
     fun judge(snapshot: ChatSnapshot, relationship: String, ctx: ChatContext? = null): Analysis =
@@ -24,9 +24,11 @@ class JevClient(prefs: Prefs) {
     fun draftAndRank(
         snapshot: ChatSnapshot,
         relationship: String,
-        ctx: ChatContext? = null
+        ctx: ChatContext? = null,
+        conversationKey: String? = null,
+        selectedLanguage: Lang? = null
     ): List<RankedReply> {
-        val candidates = replyClient.draft(snapshot, relationship, ctx)
+        val candidates = replyClient.draft(snapshot, relationship, ctx, conversationKey, selectedLanguage)
         return judgeClient.rank(snapshot, relationship, candidates, ctx)
     }
 

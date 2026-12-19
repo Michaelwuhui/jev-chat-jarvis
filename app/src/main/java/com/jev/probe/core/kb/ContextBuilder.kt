@@ -40,7 +40,7 @@ object ContextBuilder {
         val contact = store.findContact(title, app)
 
         // 2. History — recorded and injected only with the user's opt-in.
-        val history = if (prefs.contextEnabled && contact != null)
+        val history = if (prefs.contextEnabled && contact != null && !snapshot.manuallyCollected)
             historyFor(store, contact, snapshot, app, prefs) else emptyList()
 
         // 3. Notes — always-on ones plus keyword hits.

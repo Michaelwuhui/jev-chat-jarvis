@@ -36,7 +36,7 @@ Content-Type: application/json
 
 ## 口径（已定死，照做）
 
-1. **instructions 和 criteria 一律用英文**（Jev 主训练语言是英文，中文效果明显差）；**state 里的聊天内容保留中文原文**，不要翻译。
+1. **instructions 和 criteria 一律用英文**（Jev 主训练语言是英文，中文效果明显差）；**state 里的聊天内容保留原语言**，不要翻译。
 2. state 用 JSON 对象，形如：
    ```json
    {"chat": {"relationship": "...", "messages": [{"from": "her", "text": "中文原文"}, {"from": "me", "text": "..."}], "latest_from": "her"}}
@@ -50,7 +50,7 @@ Content-Type: application/json
    - `best_action`（choice）：下一步最佳动作，含"翻聊天记录确认事实""直接给出承诺和具体安排""先道歉""少说两句别画蛇添足"等
    - `she_needs`（choice）：对方现在要的是什么（道歉 / 具体行动 / 解释 / 什么都不用了）
    - `tension_resolved`（noul）：紧张是否已经解除
-   - `best_reply`（choice）：给定 3 条候选回复文本，选最合适的一条。criteria 的 key 是 `reply_a/reply_b/reply_c`，value 是**候选回复的中文原文**（这里是唯一允许 criteria 用中文的地方，因为它就是待选内容）。
+   - `best_reply`（choice）：给定 3 条候选回复文本，选最合适的一条。criteria 的 key 是 `reply_a/reply_b/reply_c`，value 是**候选回复的原文**（这里不限制语言，因为它就是待选内容）。
 4. **题目之间不许互相矛盾**：`should_reply_now` 的措辞要限定为"是否该给出实质内容"，`best_action` 的选项里不能再出现"要不要现在回"这个维度，只描述动作类型。`she_needs` 必须有明确的"nothing / 事情已经过去了"档，并在 instructions 里点明"如果对方已经表示满意，选 nothing"。
 5. 超时 20 秒，单次请求失败要有可读错误，**任何情况下不许把 key 打进 stdout 或写进文件**。
 

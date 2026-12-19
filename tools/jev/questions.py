@@ -1,4 +1,4 @@
-"""Fixed Jev question set. Instructions/criteria in English; chat text stays Chinese."""
+"""Fixed Jev question set. Instructions/criteria in English; keep chat text in the original language."""
 
 from __future__ import annotations
 
@@ -227,7 +227,7 @@ def build_state(messages: list, relationship: str) -> dict:
 
 
 def build_rank_question(candidates: list[str]) -> dict:
-    """Build the best_reply choice question. criteria values stay in original Chinese."""
+    """Build the best_reply choice question. Keep criteria values in their original language."""
     if len(candidates) != 3:
         raise ValueError("build_rank_question expects exactly 3 candidate replies")
     keys = ("reply_a", "reply_b", "reply_c")

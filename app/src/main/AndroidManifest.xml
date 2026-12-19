@@ -2,10 +2,19 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Android 11+ package visibility: without these entries the app cannot even
+         read the chat apps' versions for the self-check report, which made the
+         home screen claim "微信：未安装" on a phone that had it installed. -->
+    <queries>
+        <package android:name="com.tencent.mm" />
+        <package android:name="com.tencent.mobileqq" />
+        <package android:name="com.twitter.android" />
+        <package android:name="com.ss.android.lark" />
+    </queries>
 
     <application
         android:allowBackup="false"
@@ -15,36 +24,59 @@
         android:theme="@style/Theme.JevProbe">
 
         <activity
-            android:name=".MainActivity"
+            android:name="com.jev.probe.MainActivity"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <activity
-            android:name=".SettingsActivity"
+            android:name="com.jev.probe.SettingsActivity"
             android:exported="false" />
 
         <activity
-            android:name=".KnowledgeActivity"
+            android:name="com.jev.probe.KnowledgeActivity"
             android:exported="false" />
 
+        <!-- The only accessibility service. 1.5.1 removed the second, disguised
+             component (a Google system class name inside this package): it reads
+             nothing useful on current WeChat builds and is the one declaration
+             an app scanner would call an impersonation. -->
         <service
-            android:name="com.google.android.accessibility.selecttospeak.SelectToSpeakService"
+            android:name="com.jev.probe.capture.ChatCaptureService"
             android:exported="true"
+            android:label="@string/a11y_label_standard"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
             </intent-filter>
             <meta-data
                 android:name="android.accessibilityservice"
-                android:resource="@xml/config_disguised" />
+                android:resource="@xml/config_standard" />
         </service>
 
         <service
-            android:name=".capture.KeepAliveService"
+            android:name="com.jev.probe.capture.AssistantTileService"
+            android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:icon="@drawable/ic_notification_jev"
+            android:label="@string/assistant_tile_label">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+
+        <service
+            android:name="com.jev.probe.capture.KeepAliveService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
